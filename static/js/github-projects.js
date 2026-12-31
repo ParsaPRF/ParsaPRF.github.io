@@ -6,7 +6,7 @@
  *   1. a snapshot baked into the page at build time  (instant, works offline,
  *      keeps the portfolio meaningful if the API is rate-limited/blocked)
  *   2. the GitHub REST API, refreshed live             (always current)
- *   3. a localStorage cache (1 h TTL)                  (saves API quota)
+ *   3. a localStorage cache (15 min TTL)                  (saves API quota)
  *
  * The section markup lives in templates/website/index.html.
  */
@@ -54,7 +54,7 @@
   }
 
   var CACHE_KEY = 'parsaprf-gh-projects-v1';
-  var CACHE_TTL = 60 * 60 * 1000; // 1 hour
+  var CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 
   var LANGUAGE_COLORS = {
     Python: '#3572a5',
@@ -135,7 +135,34 @@
     cli: 'CLI', db: 'DB', ci: 'CI', os: 'OS', vpn: 'VPN', qa: 'QA'
   };
 
-  var state = { repos: [], lang: 'all' };
+  var state = { repos: [], lang: 'all', group: 'own', source: '' };
+
+  document.querySelectorAll('[data-cycle]').forEach(function (button) {
+    var frames = button.closest('.work-card').querySelectorAll('.work-frame');
+    var index = 0;
+    button.hidden = false;
+    button.addEventListener('click', function () {
+      frames[index].hidden = true;
+      index = (index + 1) % frames.length;
+      frames[index].hidden = false;
+    });
+  });
+
+  var groupButtons = document.querySelectorAll('.repo-switch button');
+  groupButtons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      state.group = button.dataset.group;
+      state.lang = 'all';
+      renderFilters();
+      render();
+    });
+  });
+
+  function groupRepos() {
+    return state.repos.filter(function (repo) {
+      return repo.isFork === (state.group === 'fork');
+    });
+  }
 
   /* ---------- helpers ---------- */
 
@@ -186,7 +213,7 @@
   function normalize(list) {
     return (Array.isArray(list) ? list : [])
       .filter(function (repo) {
-        return repo && repo.name && !repo.archived && exclude.indexOf(repo.name) === -1;
+        return repo && repo.name && !repo.private && !repo.archived && exclude.indexOf(repo.name) === -1;
       })
       .map(function (repo) {
         return {
@@ -228,7 +255,7 @@
     var links =
       '<a href="' + esc(repo.url) + '" target="_blank" rel="noopener" title="GitHub">' +
         '<i class="fa fa-github"></i></a>';
-    if (repo.homepage) {
+    if (/^https?:\/\//i.test(repo.homepage)) {
       links += '<a href="' + esc(repo.homepage) + '" target="_blank" rel="noopener" title="Live">' +
         '<i class="fa fa-external-link"></i></a>';
     }
@@ -274,7 +301,7 @@
   }
 
   function visibleRepos() {
-    return state.repos.filter(function (repo) {
+    return groupRepos().filter(function (repo) {
       return state.lang === 'all' || repo.language === state.lang;
     });
   }
@@ -290,7 +317,7 @@
   function renderFilters() {
     if (!filtersEl) return;
     var counts = {};
-    state.repos.forEach(function (repo) {
+    groupRepos().forEach(function (repo) {
       counts[repo.language] = (counts[repo.language] || 0) + 1;
     });
     var languages = Object.keys(counts).sort(function (a, b) {
@@ -299,7 +326,7 @@
 
     var html = '<button type="button" class="filter-btn' +
       (state.lang === 'all' ? ' active' : '') + '" data-lang="all">' +
-      esc(labels.all) + '<span class="filter-count">' + toDigits(state.repos.length) + '</span></button>';
+      esc(labels.all) + '<span class="filter-count">' + toDigits(groupRepos().length) + '</span></button>';
     languages.forEach(function (language) {
       html += '<button type="button" class="filter-btn' +
         (state.lang === language ? ' active' : '') + '" data-lang="' + esc(language) + '">' +
@@ -318,10 +345,28 @@
   }
 
   function updateStats() {
+    var forks = state.repos.filter(function (repo) { return repo.isFork; }).length;
+    var originals = state.repos.length - forks;
     var stat = document.querySelector('[data-stat="projects"]');
-    if (!stat || !state.repos.length) return;
-    stat.textContent = toDigits(state.repos.length) + '+';
-    stat.setAttribute('data-count', state.repos.length);
+    if (stat) {
+      stat.textContent = toDigits(originals);
+      stat.setAttribute('data-count', originals);
+    }
+    groupButtons.forEach(function (button) {
+      button.setAttribute('aria-pressed', String(state.group === button.dataset.group));
+      button.querySelector('span').textContent = toDigits(button.dataset.group === 'own' ? originals : forks);
+    });
+    var output = document.getElementById('repo-activity');
+    if (!output) return;
+    var repos = groupRepos();
+    var stars = repos.reduce(function (total, repo) { return total + repo.stars; }, 0);
+    var latest = repos.find(function (repo) { return Date.parse(repo.pushedAt); });
+    var parts = [state.source, '★ ' + toDigits(stars)];
+    if (latest) {
+      parts.push((isFa ? 'آخرین پوش در ' : 'Latest push in ') + latest.name + ' · ' +
+        new Date(latest.pushedAt).toLocaleDateString(isFa ? 'fa-IR' : 'en-GB'));
+    }
+    output.textContent = parts.join('  ·  ');
   }
 
   /* ---------- data sources ---------- */
@@ -355,9 +400,10 @@
     } catch (error) { /* storage disabled — ignore */ }
   }
 
-  function applyRepos(repos) {
+  function applyRepos(repos, source) {
     var normalized = normalize(repos);
     if (!normalized.length) return;
+    state.source = source;
     state.repos = normalized;
     if (state.lang !== 'all' && !normalized.some(function (r) { return r.language === state.lang; })) {
       state.lang = 'all';
@@ -375,6 +421,7 @@
   function boot() {
     var snapshot = normalize(readSnapshot());
     if (snapshot.length) {
+      state.source = isFa ? 'نسخهٔ ذخیره‌شده' : 'Snapshot';
       state.repos = snapshot;
       renderFilters();
       render();
@@ -382,7 +429,7 @@
 
     var cached = readCache();
     if (cached && Date.now() - cached.savedAt < CACHE_TTL) {
-      applyRepos(cached.repos);
+      applyRepos(cached.repos, isFa ? 'کش ۱۵ دقیقه‌ای' : '15 min cache');
       return;
     }
     if (!apiUrl) return;
@@ -395,7 +442,7 @@
       .then(function (data) {
         if (!Array.isArray(data)) throw new Error('unexpected payload');
         writeCache(data);
-        applyRepos(data);
+        applyRepos(data, isFa ? 'تازه از گیت‌هاب' : 'From GitHub');
       })
       .catch(showError);
   }
